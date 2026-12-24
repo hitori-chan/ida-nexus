@@ -522,8 +522,9 @@ class IDARuntime:
             # Analysis checks between bounded native steps. Injecting after
             # set_cancelled() can land in its finally block and skip restoration
             # of the analyzer flags.
-            if self._active_thread_id is not None and kind != "analysis":
-                _interrupt_thread(self._active_thread_id)
+            thread_id = self._active_thread_id
+            if thread_id is not None and kind != "analysis":
+                _interrupt_thread(thread_id)
 
         if self.backend == "gui":
             # set_cancelled() marshals to the GUI thread. Waiting for it while
@@ -622,9 +623,18 @@ class IDARuntime:
                                 return function()
                         return function()
                     finally:
-                        with self._active_lock:
-                            if self._active_generation == generation:
+                        # Wait for _active_lock without acquiring it: a pending
+                        # interrupt is raised as soon as the lock is acquired,
+                        # before ``with`` can arrange its release.
+                        while True:
+                            try:
                                 self._active_thread_id = None
+                                while self._active_lock.locked():
+                                    time.sleep(0)
+                                time.sleep(0)  # raises a pending interrupt
+                                break
+                            except _OperationInterrupt:
+                                pass  # user code had already finished
 
                 try:
                     if self.backend == "gui":

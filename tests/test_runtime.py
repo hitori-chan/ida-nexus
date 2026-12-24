@@ -160,6 +160,37 @@ def test_gui_cancellation_sets_native_flag_on_gui_thread_once(gui_runtime, monke
     assert runtime._run_sync(lambda: 42, kind="execute", timeout=1) == 42
 
 
+def test_interrupt_at_the_end_of_user_code_does_not_deadlock(gui_runtime, monkeypatch):
+    runtime, _, _ = gui_runtime
+    runtime.backend = "idalib"
+    kernwin = sys.modules["ida_kernwin"]
+    monkeypatch.setattr(kernwin, "execute_sync", lambda callback, _flags: callback())
+    finish = threading.Event()
+
+    def set_cancelled():
+        # The interrupter holds _active_lock. Let user code return meanwhile.
+        finish.set()
+        time.sleep(0.2)
+
+    monkeypatch.setattr(kernwin, "set_cancelled", set_cancelled)
+
+    def operation():
+        threading.Thread(target=runtime.cancel_active, daemon=True).start()
+        assert finish.wait(timeout=5)
+        return 42
+
+    results = Queue()
+
+    def run_operations():
+        results.put(runtime._run_sync(operation, kind="execute", timeout=None))
+        results.put(runtime._run_sync(lambda: 43, kind="execute", timeout=1))
+
+    # A daemon thread, so that a deadlock fails the test instead of hanging it.
+    threading.Thread(target=run_operations, daemon=True).start()
+    assert results.get(timeout=5) == 42
+    assert results.get(timeout=5) == 43
+
+
 @pytest.mark.parametrize(
     "backend,path,temporary,saved,error_code",
     [
